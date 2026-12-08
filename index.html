@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unoptar Web Decoder</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 540px; margin: 3rem auto; padding: 0 1rem; color: #222; }
+    .card { border: 2px dashed #bbb; border-radius: 10px; padding: 1.5rem; background: #fafafa; }
+    .row { display: flex; gap: 1rem; margin: 1rem 0; }
+    label { display: flex; flex-direction: column; font-size: 0.9rem; font-weight: 600; flex: 1; }
+    input[type="number"], input[type="file"] { margin-top: 0.35rem; padding: 0.5rem; font-size: 1rem; }
+    button { width: 100%; padding: 0.75rem; font-size: 1rem; font-weight: 600; background: #111; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+    button:disabled { background: #777; cursor: wait; }
+    pre { background: #1e1e1e; color: #a6e22e; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; white-space: pre-wrap; display: none; }
+    .hint { font-size: 0.85rem; color: #555; margin-top: 0.25rem; }
+  </style>
+</head>
+<body>
+  <h1>Unoptar Web Decoder</h1>
+  <p>Upload a scanned Optar PNG/PGM sheet and match the 2nd and 3rd numbers from its bottom footer (e.g., <code>0-<b>32</b>-<b>46</b>-24...</code>).</p>
+
+  <div class="card">
+    <label>
+      Scanned Optar Image
+      <input type="file" id="scanFile" accept=".png,.pgm,.pnm,.jpg,.jpeg" />
+    </label>
+
+    <div class="row">
+      <label>
+        XCROSSES (2nd number)
+        <input type="number" id="xcrosses" value="32" min="10" max="200" />
+      </label>
+      <label>
+        YCROSSES (3rd number)
+        <input type="number" id="ycrosses" value="46" min="10" max="200" />
+      </label>
+    </div>
+
+    <button id="decodeBtn">Decode Scan</button>
+  </div>
+
+  <pre id="status"></pre>
+
+  <script>
+    const btn = document.getElementById('decodeBtn');
+    const statusBox = document.getElementById('status');
+
+    btn.onclick = async () => {
+      const file = document.getElementById('scanFile').files[0];
+      if (!file) return alert('Please choose a scan image first.');
+
+      btn.disabled = true;
+      btn.textContent = 'Decoding...';
+      statusBox.style.display = 'block';
+      statusBox.textContent = 'Compiling & running unoptar on server...';
+
+      const formData = new FormData();
+      formData.append('scan', file);
+      formData.append('xcrosses', document.getElementById('xcrosses').value);
+      formData.append('ycrosses', document.getElementById('ycrosses').value);
+
+      try {
+        const res = await fetch('/decode', { method: 'POST', body: formData });
+        if (!res.ok) {
+          statusBox.textContent = await res.text();
+          return;
+        }
+
+        const stats = decodeURIComponent(res.headers.get('X-Optar-Stats') || '');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'decoded_output';
+        a.click();
+
+        statusBox.textContent = 'Done! File downloaded.\n\n' + stats;
+      } catch (err) {
+        statusBox.textContent = 'Error: ' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Decode Scan';
+      }
+    };
+  </script>
+</body>
+</html>
