@@ -1,329 +1,168 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Unoptar Browser Decoder</title>
-
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+  </script>
+  <script src="./unoptar.js"></script>
   <style>
-    body {
-      font-family: system-ui, sans-serif;
-      max-width: 560px;
-      margin: 3rem auto;
-      padding: 0 1rem;
-      color: #222;
-    }
-
-    .card {
-      border: 2px dashed #bbb;
-      border-radius: 10px;
-      padding: 1.5rem;
-      background: #fafafa;
-    }
-
-    input[type="file"], input[type="text"] {
-      margin: 0.35rem 0 1rem;
-      width: 100%;
-      padding: 0.5rem;
-      box-sizing: border-box;
-      font-size: 1rem;
-    }
-
-    label {
-      font-weight: 600;
-      font-size: 0.9rem;
-      display: block;
-    }
-
-    button {
-      width: 100%;
-      padding: 0.75rem;
-      font-size: 1rem;
-      font-weight: 600;
-      background: #111;
-      color: white;
-      border: none;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-
-    button:disabled {
-      background: #777;
-      cursor: wait;
-    }
-
-    pre {
-      background: #1e1e1e;
-      color: #a6e22e;
-      padding: 1rem;
-      border-radius: 6px;
-      overflow-x: auto;
-      font-size: 0.85rem;
-      white-space: pre-wrap;
-      display: none;
-    }
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 760px; margin: 36px auto; padding: 0 18px; line-height: 1.5; }
+    h1 { margin-bottom: 8px; }
+    .hint { opacity: .8; }
+    .panel { border: 1px solid #8887; border-radius: 12px; padding: 18px; margin-top: 18px; }
+    label { display: block; font-weight: 600; margin-bottom: 8px; }
+    input[type=file], input[type=text] { width: 100%; box-sizing: border-box; margin: 5px 0 14px; }
+    input[type=text] { padding: 10px; }
+    button { padding: 11px 18px; border: 0; border-radius: 8px; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #log { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 90px; max-height: 300px; overflow: auto; background: #8881; border-radius: 8px; padding: 12px; font: 13px/1.45 ui-monospace, monospace; }
   </style>
 </head>
-
 <body>
-
   <h1>Unoptar Browser Decoder</h1>
+  <p class="hint">Select Optar PNG scan images, or a PDF containing the scans. Files are processed locally in this browser.</p>
 
-  <p>
-    Supports single or multiple <strong>PNG files</strong>
-    and multi-page <strong>PDF files</strong>.
-    Processing takes place locally in your browser.
-  </p>
+  <section class="panel">
+    <label for="scanFiles">Scan files</label>
+    <input id="scanFiles" type="file" accept=".png,.pdf,image/png,application/pdf" multiple>
 
-  <div class="card">
+    <label for="outputName">Output filename</label>
+    <input id="outputName" type="text" value="decoded_output.opus">
 
-    <label>Select Optar PNG(s) or Multi-Page PDF:</label>
-    <input
-      type="file"
-      id="scanFiles"
-      accept=".png,.pdf,application/pdf,image/png"
-      multiple
-    >
+    <button id="decodeButton" type="button">Decode</button>
+  </section>
 
-    <label>Output Filename:</label>
-    <input
-      type="text"
-      id="outName"
-      value="decoded_output.opus"
-    >
+  <section class="panel">
+    <strong>Status</strong>
+    <pre id="log" aria-live="polite">Ready. Select one or more scan files.</pre>
+  </section>
 
-    <button id="decodeBtn">
-      Decode in Browser
-    </button>
+<script>
+(() => {
+  const fileInput = document.getElementById('scanFiles');
+  const outputInput = document.getElementById('outputName');
+  const button = document.getElementById('decodeButton');
+  const logBox = document.getElementById('log');
 
-  </div>
+  function log(message) {
+    logBox.textContent += (logBox.textContent ? '\n' : '') + message;
+    logBox.scrollTop = logBox.scrollHeight;
+  }
 
-  <pre id="log"></pre>
+  function cleanOutputName(name) {
+    name = (name || 'decoded_output.opus').trim();
+    if (!name) name = 'decoded_output.opus';
+    return name.toLowerCase().endsWith('.opus') ? name : name + '.opus';
+  }
 
-  <!-- PDF.js -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-
-  <!-- Unoptar decoder -->
-  <script src="unoptar.js"></script>
-
-  <script>
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
-    const btn = document.getElementById('decodeBtn');
-    const log = document.getElementById('log');
-
-    function writeLog(message) {
-      log.textContent += message + '\n';
+  async function pdfToPngs(file) {
+    if (!window.pdfjsLib) throw new Error('PDF.js did not load. Check your internet connection and reload this page.');
+    const data = new Uint8Array(await file.arrayBuffer());
+    const pdf = await pdfjsLib.getDocument({ data }).promise;
+    const images = [];
+    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+      log(`Rendering PDF page ${pageNo} of ${pdf.numPages}…`);
+      const page = await pdf.getPage(pageNo);
+      const viewport = page.getViewport({ scale: 3 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Could not render PDF page to PNG.')), 'image/png'));
+      images.push({ name: `scan_${String(images.length + 1).padStart(4, '0')}.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
+      canvas.width = canvas.height = 0;
     }
+    return images;
+  }
 
-    async function pdfToPngBuffers(file) {
-      const data = new Uint8Array(await file.arrayBuffer());
-
-      const pdf = await pdfjsLib.getDocument({
-        data
-      }).promise;
-
-      const pages = [];
-
-      writeLog(`PDF loaded: ${pdf.numPages} pages`);
-
-      for (
-        let pageNum = 1;
-        pageNum <= pdf.numPages;
-        pageNum++
-      ) {
-        writeLog(
-          `Rendering PDF page ${pageNum} of ${pdf.numPages}...`
-        );
-
-        const page = await pdf.getPage(pageNum);
-
-        // High-resolution rendering for barcode reading
-        const viewport = page.getViewport({
-          scale: 3.0
-        });
-
-        const canvas = document.createElement('canvas');
-
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-
-        const context = canvas.getContext('2d');
-
-        await page.render({
-          canvasContext: context,
-          viewport
-        }).promise;
-
-        const blob = await new Promise(resolve => {
-          canvas.toBlob(resolve, 'image/png');
-        });
-
-        if (!blob) {
-          throw new Error(
-            `Failed to render PDF page ${pageNum}`
-          );
+  async function collectPngs(files) {
+    const images = [];
+    for (const file of files) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+        const pages = await pdfToPngs(file);
+        for (const page of pages) {
+          page.name = `scan_${String(images.length + 1).padStart(4, '0')}.png`;
+          images.push(page);
         }
-
-        pages.push(
-          new Uint8Array(await blob.arrayBuffer())
-        );
+      } else if (lower.endsWith('.png') || file.type === 'image/png') {
+        images.push({ name: `scan_${String(images.length + 1).padStart(4, '0')}.png`, bytes: new Uint8Array(await file.arrayBuffer()) });
+      } else {
+        throw new Error(`Unsupported file type: ${file.name}`);
       }
-
-      return pages;
     }
+    return images;
+  }
 
-    btn.onclick = async () => {
-      const files = Array.from(
-        document.getElementById('scanFiles').files
-      );
+  button.addEventListener('click', async () => {
+    logBox.textContent = '';
+    button.disabled = true;
+    try {
+      const files = Array.from(fileInput.files || []);
+      if (!files.length) throw new Error('Choose at least one PNG or PDF file first.');
+      if (typeof createUnoptar !== 'function') throw new Error('unoptar.js did not load. Keep unoptar.js beside index.html.');
+      if (!window.pdfjsLib && files.some(f => f.name.toLowerCase().endsWith('.pdf'))) throw new Error('PDF.js did not load. Check your internet connection.');
 
-      if (files.length === 0) {
-        alert('Select a PDF or PNG scan first.');
-        return;
-      }
+      log('Preparing scan images…');
+      const images = await collectPngs(files);
+      if (!images.length) throw new Error('No PNG scan pages were found.');
+      log(`Prepared ${images.length} PNG scan image(s).`);
 
-      btn.disabled = true;
-      btn.textContent = 'Processing...';
-
-      log.style.display = 'block';
-      log.textContent = 'Preparing files...\n';
-
-      try {
-        if (typeof pdfjsLib === 'undefined') {
-          throw new Error('PDF.js failed to load.');
-        }
-
-        if (typeof createUnoptar !== 'function') {
-          throw new Error('unoptar.js failed to load.');
-        }
-
-        let pageBuffers = [];
-
-        // Load PDFs and PNGs
-        for (const file of files) {
-
-          const isPDF =
-            file.type === 'application/pdf' ||
-            file.name.toLowerCase().endsWith('.pdf');
-
-          if (isPDF) {
-            writeLog(`Loading PDF: ${file.name}`);
-
-            const pdfPages = await pdfToPngBuffers(file);
-
-            pageBuffers.push(...pdfPages);
-
-          } else if (
-            file.type === 'image/png' ||
-            file.name.toLowerCase().endsWith('.png')
-          ) {
-            writeLog(`Loading PNG: ${file.name}`);
-
-            pageBuffers.push(
-              new Uint8Array(await file.arrayBuffer())
-            );
-
-          } else {
-            throw new Error(
-              `Unsupported file type: ${file.name}`
-            );
+      const outputBytes = [];
+      const decoderMessages = [];
+      log('Loading Unoptar WebAssembly decoder…');
+      const Module = await createUnoptar({
+        noInitialRun: true,
+        noExitRuntime: true,
+        print: message => decoderMessages.push(String(message)),
+        printErr: message => { decoderMessages.push('ERROR: ' + String(message)); log('Decoder: ' + message); },
+        stdout: byte => {
+          if (typeof byte === 'number') outputBytes.push(byte & 255);
+          else if (typeof byte === 'string') {
+            for (let i = 0; i < byte.length; i++) outputBytes.push(byte.charCodeAt(i) & 255);
           }
         }
+      });
 
-        if (pageBuffers.length === 0) {
-          throw new Error('No pages were loaded.');
-        }
-
-        writeLog(
-          `Loaded ${pageBuffers.length} page(s).`
-        );
-
-        writeLog('Starting Unoptar decoder...');
-
-        const capturedBytes = [];
-        let statsText = '';
-
-        const Module = await createUnoptar({
-          noInitialRun: true,
-
-          printErr: (text) => {
-            statsText += text + '\n';
-          },
-
-          stdout: (charCode) => {
-            if (charCode !== null) {
-              capturedBytes.push(charCode);
-            }
-          }
-        });
-
-        // Write numbered PNG files
-        pageBuffers.forEach((buf, idx) => {
-          const num = String(idx + 1).padStart(4, '0');
-
-          Module.FS.writeFile(
-            `/scan_${num}.png`,
-            buf
-          );
-        });
-
-        writeLog('Running decoder...');
-
-        Module.callMain([
-          '-',
-          '/scan'
-        ]);
-
-        const outArray = new Uint8Array(capturedBytes);
-
-        if (outArray.length === 0) {
-          throw new Error(
-            'No output produced.\n' + statsText
-          );
-        }
-
-        // Download decoded output
-        const blob = new Blob([outArray], {
-          type: 'application/octet-stream'
-        });
-
-        const url = URL.createObjectURL(blob);
-
-        const a = document.createElement('a');
-
-        a.href = url;
-
-        a.download =
-          document.getElementById('outName').value.trim() ||
-          'decoded_output.opus';
-
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-        log.textContent =
-          `Success!\n` +
-          `Decoded ${outArray.length} bytes.\n` +
-          `Processed ${pageBuffers.length} page(s).\n\n` +
-          statsText;
-
-      } catch (err) {
-        log.textContent =
-          'Error:\n' + (err.message || err);
-
-        console.error(err);
-
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Decode in Browser';
+      for (const image of images) {
+        Module.FS.writeFile('/' + image.name, image.bytes);
       }
-    };
-  </script>
+      log('Running decoder…');
+      // The CLI takes: unoptar <format> <input filename base>.
+      // '-' selects standard output; /scan is the numbered input-image base.
+      Module.callMain(['-', '/scan']);
 
+      if (!outputBytes.length) {
+        const details = decoderMessages.length ? '\n' + decoderMessages.join('\n') : '';
+        throw new Error('The decoder finished without producing output.' + details);
+      }
+      const blob = new Blob([new Uint8Array(outputBytes)], { type: 'audio/ogg' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = cleanOutputName(outputInput.value);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      log(`Finished. Downloaded ${cleanOutputName(outputInput.value)} (${outputBytes.length.toLocaleString()} bytes).`);
+    } catch (error) {
+      console.error(error);
+      log('FAILED: ' + (error && error.message ? error.message : String(error)));
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
+</script>
 </body>
 </html>
