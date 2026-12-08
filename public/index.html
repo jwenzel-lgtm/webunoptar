@@ -19,8 +19,8 @@
     .hint { opacity: .8; }
     .panel { border: 1px solid #8887; border-radius: 12px; padding: 18px; margin-top: 18px; }
     label { display: block; font-weight: 600; margin-bottom: 8px; }
-    input[type=file], input[type=text] { width: 100%; box-sizing: border-box; margin: 5px 0 14px; }
-    input[type=text] { padding: 10px; }
+    input[type=file], input[type=text], select { width: 100%; box-sizing: border-box; margin: 5px 0 14px; }
+    input[type=text], select { padding: 10px; }
     button { padding: 11px 18px; border: 0; border-radius: 8px; font-weight: 650; cursor: pointer; }
     button:disabled { opacity: .55; cursor: wait; }
     #log { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 90px; max-height: 300px; overflow: auto; background: #8881; border-radius: 8px; padding: 12px; font: 13px/1.45 ui-monospace, monospace; }
@@ -34,8 +34,22 @@
     <label for="scanFiles">Scan files</label>
     <input id="scanFiles" type="file" accept=".png,.pdf,image/png,application/pdf" multiple>
 
-    <label for="outputName">Output filename</label>
-    <input id="outputName" type="text" value="decoded_output.opus">
+    <label for="outputName">Output filename (without extension)</label>
+    <input id="outputName" type="text" value="decoded_output" placeholder="decoded_output">
+
+    <label for="outputExtension">Output file extension</label>
+    <select id="outputExtension">
+      <option value=".opus" selected>.opus — Opus audio</option>
+      <option value=".ogg">.ogg — Ogg audio</option>
+      <option value=".mp3">.mp3 — MP3 audio</option>
+      <option value=".wav">.wav — WAV audio</option>
+      <option value=".flac">.flac — FLAC audio</option>
+      <option value=".zip">.zip — ZIP archive</option>
+      <option value=".pdf">.pdf — PDF document</option>
+      <option value=".txt">.txt — Text file</option>
+      <option value=".bin">.bin — Generic binary file</option>
+    </select>
+    <p class="hint">Choose the extension that matches the file originally stored in Optar. This changes the filename only; it does not convert the recovered data.</p>
 
     <button id="decodeButton" type="button">Decode</button>
   </section>
@@ -49,6 +63,7 @@
 (() => {
   const fileInput = document.getElementById('scanFiles');
   const outputInput = document.getElementById('outputName');
+  const extensionInput = document.getElementById('outputExtension');
   const button = document.getElementById('decodeButton');
   const logBox = document.getElementById('log');
 
@@ -57,10 +72,27 @@
     logBox.scrollTop = logBox.scrollHeight;
   }
 
-  function cleanOutputName(name) {
-    name = (name || 'decoded_output.opus').trim();
-    if (!name) name = 'decoded_output.opus';
-    return name.toLowerCase().endsWith('.opus') ? name : name + '.opus';
+  function cleanOutputName(name, extension) {
+    name = (name || 'decoded_output').trim();
+    if (!name) name = 'decoded_output';
+    // Remove a typed extension so the dropdown always controls the final one.
+    name = name.replace(/\.[^.\/]+$/, '');
+    return name + extension;
+  }
+
+  function mimeTypeForExtension(extension) {
+    const types = {
+      '.opus': 'audio/ogg',
+      '.ogg': 'audio/ogg',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.flac': 'audio/flac',
+      '.zip': 'application/zip',
+      '.pdf': 'application/pdf',
+      '.txt': 'text/plain',
+      '.bin': 'application/octet-stream'
+    };
+    return types[extension] || 'application/octet-stream';
   }
 
   // Store each page directly in the decoder's virtual filesystem.
@@ -217,17 +249,19 @@
         throw new Error('The decoder finished without producing output.' + details);
       }
 
-      const blob = new Blob(outputChunks, { type: 'audio/ogg' });
+      const selectedExtension = extensionInput.value;
+      const outputFilename = cleanOutputName(outputInput.value, selectedExtension);
+      const blob = new Blob(outputChunks, { type: mimeTypeForExtension(selectedExtension) });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = cleanOutputName(outputInput.value);
+      a.download = outputFilename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
 
-      log(`Finished. Downloaded ${cleanOutputName(outputInput.value)} (${outputLength.toLocaleString()} bytes).`);
+      log(`Finished. Downloaded ${outputFilename} (${outputLength.toLocaleString()} bytes).`);
     } catch (error) {
       console.error(error);
       log('FAILED: ' + (error && error.message ? error.message : String(error)));
