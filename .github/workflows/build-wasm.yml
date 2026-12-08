@@ -1,0 +1,37 @@
+name: Build Unoptar WebAssembly
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+
+      - name: Compile C to WebAssembly
+        run: |
+          gcc golay.c parity.c -lm -o /tmp/golay && /tmp/golay > golay_codes.c
+          mkdir -p public
+          emcc unoptar.c common.c golay_codes.c parity.c \
+            -O3 -DNODEBUG -s USE_LIBPNG=1 -s USE_ZLIB=1 \
+            -s ALLOW_MEMORY_GROWTH=1 \
+            -s EXPORTED_RUNTIME_METHODS='["FS","callMain"]' \
+            -s MODULARIZE=1 -s EXPORT_NAME='createUnoptar' \
+            -o public/unoptar.js
+          rm -f golay_codes.c
+
+      - name: Commit WebAssembly files
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add public/unoptar.js public/unoptar.wasm
+          git diff --staged --quiet || git commit -m "Build unoptar.wasm"
+          git push
