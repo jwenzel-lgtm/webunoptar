@@ -63,89 +63,161 @@
     return name.toLowerCase().endsWith('.opus') ? name : name + '.opus';
   }
 
-  async function pdfToPngs(file) {
-    if (!window.pdfjsLib) throw new Error('PDF.js did not load. Check your internet connection and reload this page.');
-    const data = new Uint8Array(await file.arrayBuffer());
-    const pdf = await pdfjsLib.getDocument({ data }).promise;
-    const images = [];
-    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
-      log(`Rendering PDF page ${pageNo} of ${pdf.numPages}…`);
-      const page = await pdf.getPage(pageNo);
-      const viewport = page.getViewport({ scale: 3 });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      await page.render({ canvasContext: ctx, viewport }).promise;
-      const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Could not render PDF page to PNG.')), 'image/png'));
-      images.push({ name: `scan_${String(images.length + 1).padStart(4, '0')}.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
-      canvas.width = canvas.height = 0;
+  // Store each page directly in the decoder's virtual filesystem.
+  // This avoids keeping every rendered PDF page in a JavaScript array.
+  async function addPdfPagesToFS(file, FS, nextNumber) {
+    if (!window.pdfjsLib) {
+      throw new Error('PDF.js did not load. Check your internet connection and reload this page.');
     }
-    return images;
+
+    const data = new Uint8Array(await file.arrayBuffer());
+    const loadingTask = pdfjsLib.getDocument({ data });
+    let pdf;
+
+    try {
+      pdf = await loadingTask.promise;
+
+      for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+        log(`Rendering PDF page ${pageNo} of ${pdf.numPages}…`);
+
+        const page = await pdf.getPage(pageNo);
+        const baseViewport = page.getViewport({ scale: 3 });
+
+        // Keep the existing 3x quality, but cap very large pages to limit
+        // the temporary canvas memory used while rendering.
+        const maxSide = 4200;
+        const reduction = Math.min(1, maxSide / Math.max(baseViewport.width, baseViewport.height));
+        const viewport = page.getViewport({ scale: 3 * reduction });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+
+        try {
+          const ctx = canvas.getContext('2d', { willReadFrequently: false });
+          await page.render({ canvasContext: ctx, viewport }).promise;
+
+          const blob = await new Promise((resolve, reject) => {
+            canvas.toBlob(
+              result => result ? resolve(result) : reject(new Error('Could not render PDF page to PNG.')),
+              'image/png'
+            );
+          });
+
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const filename = `/scan_${String(nextNumber).padStart(4, '0')}.png`;
+          FS.writeFile(filename, bytes);
+          nextNumber++;
+
+          log(`Saved PDF page ${pageNo} (${(bytes.byteLength / 1024 / 1024).toFixed(1)} MB).`);
+
+          // Drop the temporary page data before rendering the next page.
+          bytes.fill(0);
+          page.cleanup();
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+    } finally {
+      if (pdf) await pdf.destroy();
+      else await loadingTask.destroy();
+    }
+
+    return nextNumber;
   }
 
-  async function collectPngs(files) {
-    const images = [];
+  async function addPngToFS(file, FS, nextNumber) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const filename = `/scan_${String(nextNumber).padStart(4, '0')}.png`;
+    FS.writeFile(filename, bytes);
+    return nextNumber + 1;
+  }
+
+  async function collectScansToFS(files, FS) {
+    let nextNumber = 1;
+
     for (const file of files) {
       const lower = file.name.toLowerCase();
+
       if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-        const pages = await pdfToPngs(file);
-        for (const page of pages) {
-          page.name = `scan_${String(images.length + 1).padStart(4, '0')}.png`;
-          images.push(page);
-        }
+        nextNumber = await addPdfPagesToFS(file, FS, nextNumber);
       } else if (lower.endsWith('.png') || file.type === 'image/png') {
-        images.push({ name: `scan_${String(images.length + 1).padStart(4, '0')}.png`, bytes: new Uint8Array(await file.arrayBuffer()) });
+        nextNumber = await addPngToFS(file, FS, nextNumber);
       } else {
         throw new Error(`Unsupported file type: ${file.name}`);
       }
     }
-    return images;
+
+    return nextNumber - 1;
   }
 
   button.addEventListener('click', async () => {
     logBox.textContent = '';
     button.disabled = true;
+
     try {
       const files = Array.from(fileInput.files || []);
       if (!files.length) throw new Error('Choose at least one PNG or PDF file first.');
-      if (typeof createUnoptar !== 'function') throw new Error('unoptar.js did not load. Keep unoptar.js beside index.html.');
-      if (!window.pdfjsLib && files.some(f => f.name.toLowerCase().endsWith('.pdf'))) throw new Error('PDF.js did not load. Check your internet connection.');
+      if (typeof createUnoptar !== 'function') {
+        throw new Error('unoptar.js did not load. Keep unoptar.js beside index.html.');
+      }
+      if (!window.pdfjsLib && files.some(f => f.name.toLowerCase().endsWith('.pdf'))) {
+        throw new Error('PDF.js did not load. Check your internet connection.');
+      }
 
-      log('Preparing scan images…');
-      const images = await collectPngs(files);
-      if (!images.length) throw new Error('No PNG scan pages were found.');
-      log(`Prepared ${images.length} PNG scan image(s).`);
-
-      const outputBytes = [];
+      // Collect decoder output in typed-array chunks instead of a huge
+      // JavaScript array containing one number per byte.
+      const outputChunks = [];
+      let currentChunk = new Uint8Array(65536);
+      let chunkUsed = 0;
+      let outputLength = 0;
       const decoderMessages = [];
+
+      const appendOutputByte = byte => {
+        currentChunk[chunkUsed++] = byte & 255;
+        outputLength++;
+        if (chunkUsed === currentChunk.length) {
+          outputChunks.push(currentChunk);
+          currentChunk = new Uint8Array(65536);
+          chunkUsed = 0;
+        }
+      };
+
       log('Loading Unoptar WebAssembly decoder…');
       const Module = await createUnoptar({
         noInitialRun: true,
         noExitRuntime: true,
         print: message => decoderMessages.push(String(message)),
-        printErr: message => { decoderMessages.push('ERROR: ' + String(message)); log('Decoder: ' + message); },
+        printErr: message => {
+          decoderMessages.push('ERROR: ' + String(message));
+          log('Decoder: ' + message);
+        },
         stdout: byte => {
-          if (typeof byte === 'number') outputBytes.push(byte & 255);
-          else if (typeof byte === 'string') {
-            for (let i = 0; i < byte.length; i++) outputBytes.push(byte.charCodeAt(i) & 255);
+          if (typeof byte === 'number') {
+            appendOutputByte(byte);
+          } else if (typeof byte === 'string') {
+            for (let i = 0; i < byte.length; i++) appendOutputByte(byte.charCodeAt(i));
           }
         }
       });
 
-      for (const image of images) {
-        Module.FS.writeFile('/' + image.name, image.bytes);
-      }
+      log('Preparing scan images one page at a time…');
+      const imageCount = await collectScansToFS(files, Module.FS);
+      if (!imageCount) throw new Error('No PNG scan images were found.');
+      log(`Prepared ${imageCount} PNG scan image(s).`);
       log('Running decoder…');
-      // The CLI takes: unoptar <format> <input filename base>.
-      // '-' selects standard output; /scan is the numbered input-image base.
+
+      // Keep the decoder's existing command-line convention.
       Module.callMain(['-', '/scan']);
 
-      if (!outputBytes.length) {
+      if (chunkUsed) outputChunks.push(currentChunk.slice(0, chunkUsed));
+      if (!outputLength) {
         const details = decoderMessages.length ? '\n' + decoderMessages.join('\n') : '';
         throw new Error('The decoder finished without producing output.' + details);
       }
-      const blob = new Blob([new Uint8Array(outputBytes)], { type: 'audio/ogg' });
+
+      const blob = new Blob(outputChunks, { type: 'audio/ogg' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -154,7 +226,8 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
-      log(`Finished. Downloaded ${cleanOutputName(outputInput.value)} (${outputBytes.length.toLocaleString()} bytes).`);
+
+      log(`Finished. Downloaded ${cleanOutputName(outputInput.value)} (${outputLength.toLocaleString()} bytes).`);
     } catch (error) {
       console.error(error);
       log('FAILED: ' + (error && error.message ? error.message : String(error)));
