@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unoptar Browser Decoder (Wasm)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 540px; margin: 3rem auto; padding: 0 1rem; color: #222; }
+    .card { border: 2px dashed #bbb; border-radius: 10px; padding: 1.5rem; background: #fafafa; }
+    input[type="file"] { margin: 0.5rem 0 1rem; width: 100%; }
+    button { width: 100%; padding: 0.75rem; font-size: 1rem; font-weight: 600; background: #111; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+    button:disabled { background: #777; cursor: wait; }
+    pre { background: #1e1e1e; color: #a6e22e; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; white-space: pre-wrap; display: none; }
+  </style>
+</head>
+<body>
+  <h1>Unoptar Browser Decoder</h1>
+  <p>Runs 100% locally in your browser via WebAssembly—no server uploads or RAM limits.</p>
+
+  <div class="card">
+    <label><strong>Select Scanned Optar PNG (32×46):</strong></label>
+    <input type="file" id="scanFile" accept=".png" />
+    <button id="decodeBtn">Decode in Browser</button>
+  </div>
+
+  <pre id="log"></pre>
+
+  <script src="unoptar.js"></script>
+  <script>
+    const btn = document.getElementById('decodeBtn');
+    const log = document.getElementById('log');
+
+    btn.onclick = async () => {
+      const file = document.getElementById('scanFile').files[0];
+      if (!file) return alert('Select a PNG scan first.');
+
+      btn.disabled = true;
+      btn.textContent = 'Decoding in browser...';
+      log.style.display = 'block';
+      log.textContent = 'Loading WebAssembly engine...\n';
+
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const capturedBytes = [];
+        let statsText = '';
+
+        const Module = await createUnoptar({
+          noInitialRun: true,
+          printErr: (text) => { statsText += text + '\n'; },
+          stdout: (charCode) => { if (charCode !== null) capturedBytes.push(charCode); }
+        });
+
+        // Write PNG into virtual filesystem & run unoptar - scan
+        Module.FS.writeFile('/scan_0001.png', bytes);
+        Module.callMain(['-', '/scan']);
+
+        const outArray = new Uint8Array(capturedBytes);
+        if (outArray.length === 0) throw new Error('No output produced.\n' + statsText);
+
+        const blob = new Blob([outArray]);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'decoded_output.opus';
+        a.click();
+
+        log.textContent = 'Decoded ' + outArray.length + ' bytes in browser!\n\n' + statsText;
+      } catch (err) {
+        log.textContent = 'Error:\n' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Decode in Browser';
+      }
+    };
+  </script>
+</body>
+</html>
