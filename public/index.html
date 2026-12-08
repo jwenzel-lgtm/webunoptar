@@ -3,11 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Unoptar Browser Decoder (Wasm)</title>
+  <title>Unoptar Browser Decoder (PNG & Multi-Page PDF)</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 540px; margin: 3rem auto; padding: 0 1rem; color: #222; }
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 3rem auto; padding: 0 1rem; color: #222; }
     .card { border: 2px dashed #bbb; border-radius: 10px; padding: 1.5rem; background: #fafafa; }
-    input[type="file"] { margin: 0.5rem 0 1rem; width: 100%; }
+    input[type="file"], input[type="text"] { margin: 0.35rem 0 1rem; width: 100%; padding: 0.5rem; box-sizing: border-box; font-size: 1rem; }
+    label { font-weight: 600; font-size: 0.9rem; display: block; }
     button { width: 100%; padding: 0.75rem; font-size: 1rem; font-weight: 600; background: #111; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
     button:disabled { background: #777; cursor: wait; }
     pre { background: #1e1e1e; color: #a6e22e; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; white-space: pre-wrap; display: none; }
@@ -15,32 +16,72 @@
 </head>
 <body>
   <h1>Unoptar Browser Decoder</h1>
-  <p>Runs 100% locally in your browser via WebAssembly—no server uploads or RAM limits.</p>
+  <p>Supports single/multiple <strong>PNGs</strong> or a multi-page <strong>PDF</strong>—decoded 100% locally in your browser.</p>
 
   <div class="card">
-    <label><strong>Select Scanned Optar PNG (32×46):</strong></label>
-    <input type="file" id="scanFile" accept=".png" />
+    <label>Select Optar PNG(s) or Multi-Page PDF (32×46):</label>
+    <input type="file" id="scanFiles" accept=".png,.pdf,application/pdf,image/png" multiple />
+
+    <label>Output Filename:</label>
+    <input type="text" id="outName" value="decoded_output.opus" />
+
     <button id="decodeBtn">Decode in Browser</button>
   </div>
 
   <pre id="log"></pre>
 
+  <!-- PDF.js for rendering PDF pages to PNG in browser -->
+  <script src="https://cloudflare.com"></script>
   <script src="unoptar.js"></script>
   <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cloudflare.com';
+
     const btn = document.getElementById('decodeBtn');
     const log = document.getElementById('log');
 
+    async function pdfToPngBuffers(file) {
+      const data = new Uint8Array(await file.arrayBuffer());
+      const pdf = await pdfjsLib.getDocument({ data }).promise;
+      const pages = [];
+
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        log.textContent += `Rendering PDF page ${pageNum} of ${pdf.numPages}...\n`;
+        const page = await pdf.getPage(pageNum);
+        // Render at high resolution (~300+ DPI) for clean barcode reading
+        const viewport = page.getViewport({ scale: 3.0 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        pages.push(new Uint8Array(await blob.arrayBuffer()));
+      }
+      return pages;
+    }
+
     btn.onclick = async () => {
-      const file = document.getElementById('scanFile').files[0];
-      if (!file) return alert('Select a PNG scan first.');
+      const files = Array.from(document.getElementById('scanFiles').files);
+      if (files.length === 0) return alert('Select a PDF or one or more PNG scans first.');
 
       btn.disabled = true;
-      btn.textContent = 'Decoding in browser...';
+      btn.textContent = 'Processing...';
       log.style.display = 'block';
-      log.textContent = 'Loading WebAssembly engine...\n';
+      log.textContent = 'Preparing pages...\n';
 
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
+        let pageBuffers = [];
+        for (const file of files) {
+          if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+            const pdfPages = await pdfToPngBuffers(file);
+            pageBuffers.push(...pdfPages);
+          } else {
+            pageBuffers.push(new Uint8Array(await file.arrayBuffer()));
+          }
+        }
+
+        log.textContent += `Loaded ${pageBuffers.length} page(s). Running unoptar...\n`;
         const capturedBytes = [];
         let statsText = '';
 
@@ -50,8 +91,12 @@
           stdout: (charCode) => { if (charCode !== null) capturedBytes.push(charCode); }
         });
 
-        // Write PNG into virtual filesystem & run unoptar - scan
-        Module.FS.writeFile('/scan_0001.png', bytes);
+        // Write pages as /scan_0001.png, /scan_0002.png, etc.
+        pageBuffers.forEach((buf, idx) => {
+          const num = String(idx + 1).padStart(4, '0');
+          Module.FS.writeFile(`/scan_${num}.png`, buf);
+        });
+
         Module.callMain(['-', '/scan']);
 
         const outArray = new Uint8Array(capturedBytes);
@@ -60,12 +105,12 @@
         const blob = new Blob([outArray]);
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'decoded_output.opus';
+        a.download = document.getElementById('outName').value.trim() || 'decoded_output';
         a.click();
 
-        log.textContent = 'Decoded ' + outArray.length + ' bytes in browser!\n\n' + statsText;
+        log.textContent = `Success! Decoded ${outArray.length} bytes across ${pageBuffers.length} page(s).\n\n` + statsText;
       } catch (err) {
-        log.textContent = 'Error:\n' + err.message;
+        log.textContent = 'Error:\n' + (err.message || err);
       } finally {
         btn.disabled = false;
         btn.textContent = 'Decode in Browser';
