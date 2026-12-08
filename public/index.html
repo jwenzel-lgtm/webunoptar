@@ -45,11 +45,12 @@
       <option value=".wav">.wav — WAV audio</option>
       <option value=".flac">.flac — FLAC audio</option>
       <option value=".zip">.zip — ZIP archive</option>
+      <option value=".rar">.rar — Create RAR5 archive</option>
       <option value=".pdf">.pdf — PDF document</option>
       <option value=".txt">.txt — Text file</option>
       <option value=".bin">.bin — Generic binary file</option>
     </select>
-    <p class="hint">Choose the extension that matches the file originally stored in Optar. This changes the filename only; it does not convert the recovered data.</p>
+    <p class="hint">For .rar, the recovered data is placed inside a real RAR5 archive as a .bin file. Other extensions only label the recovered bytes; they do not convert the data.</p>
 
     <button id="decodeButton" type="button">Decode</button>
   </section>
@@ -88,11 +89,45 @@
       '.wav': 'audio/wav',
       '.flac': 'audio/flac',
       '.zip': 'application/zip',
+      '.rar': 'application/vnd.rar',
       '.pdf': 'application/pdf',
       '.txt': 'text/plain',
       '.bin': 'application/octet-stream'
     };
     return types[extension] || 'application/octet-stream';
+  }
+
+  function cleanBaseName(name) {
+    let base = (name || 'decoded_output').trim() || 'decoded_output';
+    base = base.split(/[\\/]/).pop();
+    base = base.replace(/\.[^.]+$/, '');
+    base = base.replace(/[^a-zA-Z0-9._ -]/g, '_').trim();
+    return base || 'decoded_output';
+  }
+
+  async function makeRarArchive(decodedBytes, baseName) {
+    log('Loading the RAR5 archive writer…');
+    // OpenRAR's browser/WASM API creates genuine RAR5 containers in memory.
+    const rarApi = await import('https://esm.sh/openrar-wasm@2.4.2/archive');
+    if (typeof rarApi.createArchive !== 'function') {
+      throw new Error('The RAR5 library loaded, but its createArchive() function was not found.');
+    }
+
+    log('Creating RAR5 archive…');
+    const result = await rarApi.createArchive([
+      { path: `${baseName}.bin`, data: decodedBytes }
+    ], { method: 3 });
+    const rarBytes = result instanceof Uint8Array
+      ? result
+      : new Uint8Array(result);
+
+    // RAR 5.0 signature: "Rar!" followed by 1A 07 01 00.
+    const signature = [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00];
+    if (rarBytes.length < signature.length ||
+        !signature.every((byte, index) => rarBytes[index] === byte)) {
+      throw new Error('The archive writer returned data without a valid RAR5 file signature. No download was created.');
+    }
+    return rarBytes;
   }
 
   // Store each page directly in the decoder's virtual filesystem.
@@ -251,7 +286,22 @@
 
       const selectedExtension = extensionInput.value;
       const outputFilename = cleanOutputName(outputInput.value, selectedExtension);
-      const blob = new Blob(outputChunks, { type: mimeTypeForExtension(selectedExtension) });
+      let blob;
+
+      if (selectedExtension === '.rar') {
+        const decodedBytes = new Uint8Array(outputLength);
+        let offset = 0;
+        for (const chunk of outputChunks) {
+          decodedBytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        const rarBytes = await makeRarArchive(decodedBytes, cleanBaseName(outputInput.value));
+        blob = new Blob([rarBytes], { type: mimeTypeForExtension('.rar') });
+        log(`Created valid RAR5 archive containing ${cleanBaseName(outputInput.value)}.bin.`);
+      } else {
+        blob = new Blob(outputChunks, { type: mimeTypeForExtension(selectedExtension) });
+      }
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -261,7 +311,7 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
 
-      log(`Finished. Downloaded ${outputFilename} (${outputLength.toLocaleString()} bytes).`);
+      log(`Finished. Downloaded ${outputFilename} (${blob.size.toLocaleString()} bytes).`);
     } catch (error) {
       console.error(error);
       log('FAILED: ' + (error && error.message ? error.message : String(error)));
