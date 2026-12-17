@@ -39,7 +39,8 @@
 
     <label for="outputExtension">Output file extension</label>
     <select id="outputExtension">
-      <option value=".opus" selected>.opus — Opus audio</option>
+      <option value=".png" selected>.png — PNG image</option>
+      <option value=".opus">.opus — Opus audio</option>
       <option value=".ogg">.ogg — Ogg audio</option>
       <option value=".mp3">.mp3 — MP3 audio</option>
       <option value=".wav">.wav — WAV audio</option>
@@ -50,6 +51,7 @@
       <option value=".txt">.txt — Text file</option>
       <option value=".bin">.bin — Generic binary file</option>
     </select>
+    <p class="hint">PDF pages are rendered into scan images before decoding. Choose .png when the recovered data is a PNG image. The decoder does not convert other formats into PNG; the page checks the PNG file signature before downloading.</p>
     <p class="hint">For .rar, the recovered data is placed inside a real RAR5 archive as a .bin file. Other extensions only label the recovered bytes; they do not convert the data.</p>
 
     <button id="decodeButton" type="button">Decode</button>
@@ -83,6 +85,7 @@
 
   function mimeTypeForExtension(extension) {
     const types = {
+      '.png': 'image/png',
       '.opus': 'audio/ogg',
       '.ogg': 'audio/ogg',
       '.mp3': 'audio/mpeg',
@@ -95,6 +98,19 @@
       '.bin': 'application/octet-stream'
     };
     return types[extension] || 'application/octet-stream';
+  }
+
+  function hasPngSignature(chunks) {
+    const signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let position = 0;
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length && position < signature.length; i++) {
+        if (chunk[i] !== signature[position]) return false;
+        position++;
+      }
+      if (position === signature.length) return true;
+    }
+    return false;
   }
 
   function cleanBaseName(name) {
@@ -285,6 +301,14 @@
       }
 
       const selectedExtension = extensionInput.value;
+      if (selectedExtension === '.png' && !hasPngSignature(outputChunks)) {
+        throw new Error(
+          'The decoder output does not begin with a valid PNG signature. ' +
+          'The scan PDF may not contain valid Optar pages, or the decoder may have produced a different file format. ' +
+          'No .png download was created.'
+        );
+      }
+
       const outputFilename = cleanOutputName(outputInput.value, selectedExtension);
       let blob;
 
